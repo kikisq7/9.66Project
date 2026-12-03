@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gomoku Game Visualizer</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 24px auto; color: #222; }
+    button, select { padding: 7px 10px; margin: 4px 4px 12px 0; }
+    #status, #moves { white-space: pre-wrap; }
+    #metrics { margin: 12px 0; }
+    #model { margin: 0 0 18px; }
+    #model-name { font-size: 18px; font-weight: 600; }
+    #model-description { margin: 4px 0 8px; color: #555; }
+    #priors { border-collapse: collapse; font-size: 14px; }
+    #priors th, #priors td { text-align: left; vertical-align: top; padding: 4px 12px 4px 0; border-bottom: 1px solid #e3e3e3; }
+    #priors td:first-child { font-family: ui-monospace, monospace; font-weight: 600; }
+    #priors td:nth-child(2) { white-space: nowrap; font-weight: 600; }
+    #metrics table { border-collapse: collapse; }
+    #metrics td { padding: 3px 10px 3px 0; }
+
+    #scatter-section { margin: 18px 0 24px; position: relative; }
+    #scatter-section h3 { margin: 0; font-size: 16px; }
+    #scatter-summary { margin: 2px 0 6px; font-size: 13px; color: #555; }
+    #scatter text { font-size: 11px; fill: #555; }
+    #scatter .axis-title { font-size: 12px; fill: #333; }
+    #scatter .grid { stroke: #e6e6e6; stroke-width: 1; }
+    #scatter .axis { stroke: #999; stroke-width: 1; }
+    #scatter .dot { fill: #2a6fdb; fill-opacity: 0.45; stroke: #fff; stroke-width: 1; }
+    #scatter .dot.hover { fill-opacity: 1; stroke: #222; }
+    #scatter .trend { stroke: #222; stroke-width: 2; stroke-dasharray: 6 4; fill: none; }
+    .chart-section { margin: 18px 0 24px; }
+    .chart-section h2 { margin-bottom: 4px; }
+    .chart-section h3 { margin: 18px 0 0; font-size: 16px; }
+    .chart-note { margin: 2px 0 6px; font-size: 13px; color: #555; }
+    .chart text { font-size: 11px; fill: #555; }
+    .chart .axis-title { font-size: 12px; fill: #333; }
+    .chart .grid { stroke: #e6e6e6; stroke-width: 1; }
+    .chart .axis { stroke: #999; stroke-width: 1; }
+    .chart .series-label { font-size: 12px; fill: #333; }
+    .chart .best-line { stroke: #555; stroke-width: 1; stroke-dasharray: 4 3; }
+    .chart .best-cell { fill: none; stroke: #111; stroke-width: 2.5; }
+    .chart .cell.hover { stroke: #111; stroke-width: 1.5; }
+    .heat-legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #555; margin: 4px 0 0 52px; }
+    .heat-legend .bar { width: 240px; height: 12px; border: 1px solid #bbb; }
+    #chart-tooltip {
+      position: fixed; pointer-events: none; display: none; z-index: 20;
+      background: #fff; border: 1px solid #bbb; border-radius: 4px;
+      padding: 4px 8px; font-size: 12px; box-shadow: 0 2px 6px rgba(0,0,0,.15);
+      white-space: pre;
+    }
+    #scatter-tooltip {
+      position: absolute; pointer-events: none; display: none;
+      background: #fff; border: 1px solid #bbb; border-radius: 4px;
+      padding: 4px 8px; font-size: 12px; box-shadow: 0 2px 6px rgba(0,0,0,.15);
+      white-space: nowrap;
+    }
+
+    #board {
+      width: 540px;
+      height: 540px;
+      display: grid;
+      grid-template-columns: repeat(15, 1fr);
+      grid-template-rows: repeat(15, 1fr);
+      margin: 12px 0;
+      background:
+        linear-gradient(90deg, transparent calc(100% - 1px), rgba(70,45,20,.75) 0) 0 0 / 36px 100%,
+        linear-gradient(0deg, transparent calc(100% - 1px), rgba(70,45,20,.75) 0) 0 0 / 100% 36px,
+        transparent;
+      border: 2px solid #78552c;
+      box-shadow: 0 5px 18px rgba(0,0,0,.18);
+    }
+    .square {
+      position: relative;
+      display: grid;
+      place-items: center;
+      box-sizing: border-box;
+    }
+    .stone {
+      width: 29px;
+      height: 29px;
+      border-radius: 50%;
+      z-index: 3;
+      box-shadow: 1px 2px 4px rgba(0,0,0,.38);
+    }
+    .stone.black { background: radial-gradient(circle at 35% 30%, #777, #111 58%, #000); }
+    .stone.white { background: radial-gradient(circle at 35% 30%, #fff, #ddd 58%, #aaa); border: 1px solid #777; }
+    .prediction {
+      position: absolute;
+      z-index: 4;
+      width: 21px;
+      height: 21px;
+      border-radius: 50%;
+      border: 2px solid #1687d9;
+      background: rgba(22,135,217,var(--strength));
+      color: #fff;
+      font-size: 8px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      text-shadow: 0 1px 2px #000;
+      pointer-events: none;
+    }
+    .prediction.top { border: 3px solid #0a5da8; }
+    .actual {
+      position: absolute;
+      z-index: 5;
+      width: 31px;
+      height: 31px;
+      border-radius: 50%;
+      border: 3px solid #00e5ff;
+      box-shadow: 0 0 0 1px #003b45, 0 0 6px #00e5ff;
+      box-sizing: border-box;
+      pointer-events: none;
+    }
+    .top-pick {
+      position: absolute;
+      z-index: 6;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #fff;
+      border: 2px solid #000;
+      box-sizing: border-box;
+      pointer-events: none;
+    }
+    .legend { margin: 6px 0 10px; font-size: 14px; width: 540px; }
+    .legend-scale { margin-bottom: 8px; }
+    .legend-bar { height: 14px; border: 1px solid #555; position: relative; }
+    .legend-bar::before { content: ""; position: absolute; inset: 0; background: var(--scale); opacity: 0.9; }
+    .legend-ticks { display: flex; justify-content: space-between; font-size: 12px; margin-top: 2px; }
+    .legend-items { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-swatch { display: inline-block; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; }
+    .legend-swatch.black { background: #111; }
+    .legend-swatch.white { background: #eee; border: 1px solid #777; }
+    .legend-swatch.legend-actual { border: 3px solid #00e5ff; }
+    .legend-swatch.legend-top { width: 10px; height: 10px; background: #fff; border: 2px solid #000; margin: 0 3px; }
+    .heatmap {
+      position: absolute;
+      z-index: 2;
+      inset: 1px;
+      border-radius: 2px;
+      background: var(--heat-color);
+      opacity: 0.9;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <h1>Gomoku Game Visualizer</h1>
+  <div id="model">
+    <div id="model-name">Loading model...</div>
+    <div id="model-description"></div>
+    <table id="priors"></table>
+  </div>
+  <h2 id="metrics-title">Evaluation</h2>
+  <div id="metrics">Loading metrics...</div>
+  <div id="scatter-section">
+    <h3>Model negative log-likelihood per player vs. player rating</h3>
+    <div id="scatter-summary">Loading...</div>
+    <svg id="scatter" width="720" height="320" role="img"
+         aria-label="Scatter plot of each rated player's Elo against the model's mean negative log-likelihood on their moves"></svg>
+    <div id="scatter-tooltip"></div>
+  </div>
+
+  <div class="chart-section" id="training">
+    <h2>Training results</h2>
+    <div class="chart-note" id="training-summary">Loading training results...</div>
+    <div id="training-charts" hidden>
+      <h3>Best NLL at each gamma (alpha, beta and T fitted on the training games)</h3>
+      <div class="chart-note">Lower is better. The dashed line marks the gamma chosen on training NLL.</div>
+      <svg class="chart" id="chart-gamma" width="720" height="260"></svg>
+
+      <h3>NLL over gamma and alpha (beta and T fitted at each cell)</h3>
+      <div class="chart-note">Training NLL; darker = lower = better. Outlined cell: overall best.</div>
+      <svg class="chart" id="chart-gamma-alpha" width="720" height="250"></svg>
+      <div class="heat-legend" id="legend-gamma-alpha"></div>
+
+      <h3>Detail for one gamma:
+        <select id="train-gamma"></select>
+      </h3>
+      <div class="chart-note">NLL over alpha and beta, with T fitted at each cell. Training NLL; darker = better. Outlined cell: best for this gamma.</div>
+      <svg class="chart" id="chart-alpha-beta" width="720" height="290"></svg>
+      <div class="heat-legend" id="legend-alpha-beta"></div>
+
+      <div class="chart-note" style="margin-top: 16px">NLL against T at this gamma's fitted alpha and beta (log scale). The dashed line marks the fitted T.</div>
+      <svg class="chart" id="chart-T" width="720" height="260"></svg>
+    </div>
+  </div>
+  <div id="chart-tooltip"></div>
+  <button id="load">Load 10 games</button>
+  <select id="game-select" disabled><option>Load games first</option></select>
+  <button id="previous" disabled>Previous move</button>
+  <button id="next" disabled>Next move</button>
+  <div id="status">Choose a game.</div>
+  <div id="board" style="grid-template-columns: repeat(15, 1fr); grid-template-rows: repeat(15, 1fr);"></div>
+  <div class="legend">
+    <div class="legend-scale">
+      Model probability of each empty square (this position)
+      <div class="legend-bar" id="legend-bar"></div>
+      <div class="legend-ticks" id="legend-ticks"></div>
+    </div>
+    <div class="legend-items">
+      <span class="legend-item"><span class="legend-swatch legend-top"></span> Model's top pick</span>
+      <span class="legend-item"><span class="legend-swatch legend-actual"></span> Actual human move</span>
+      <span class="legend-item"><span class="legend-swatch black"></span> Black stone</span>
+      <span class="legend-item"><span class="legend-swatch white"></span> White stone</span>
+    </div>
+  </div>
+  <div id="moves"></div>
+
+  <script>
+    let games = [], gameIndex = 0, positionIndex = 0;
+
+    // Colour scale from 0 to the position's highest probability:
+    // near-black -> deep blue -> magenta -> red -> orange -> bright yellow.
+    const HEAT_STOPS = [
+      [0.00, [10, 10, 30]],
+      [0.15, [40, 20, 150]],
+      [0.35, [170, 20, 170]],
+      [0.55, [235, 30, 60]],
+      [0.80, [255, 140, 0]],
+      [1.00, [255, 255, 60]],
+    ];
+
+    function heatColor(t) {
+      t = Math.min(Math.max(t, 0), 1);
+      for (let i = 1; i < HEAT_STOPS.length; i++) {
+        const [t1, c1] = HEAT_STOPS[i];
+        if (t <= t1) {
+          const [t0, c0] = HEAT_STOPS[i - 1];
+          const f = (t - t0) / (t1 - t0);
+          const c = c0.map((v, k) => Math.round(v + (c1[k] - v) * f));
+          return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+        }
+      }
+    }
+
+    document.getElementById('legend-bar').style.setProperty(
+      '--scale',
+      `linear-gradient(90deg, ${HEAT_STOPS.map(([t]) => `${heatColor(t)} ${t * 100}%`).join(', ')})`
+    );
+
+    function updateLegend(maxProbability) {
+      const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => {
+        const span = document.createElement('span');
+        span.textContent = `${(f * maxProbability * 100).toFixed(1)}%`;
+        return span;
+      });
+      document.getElementById('legend-ticks').replaceChildren(...ticks);
+    }
+
+    const metricNames = {
+      model: "Model",
+      source_files: "Source files",
+      games: "Games",
+      positions: "Positions",
+      unique_positions: "Unique positions",
+      mean_tv_distance: "Mean TV distance",
+      mean_tv_distance_after_opening: "Mean TV distance after opening",
+      mean_negative_log_likelihood: "Negative log-likelihood",
+      top_1_accuracy: "Top-1 accuracy",
+      top_5_accuracy: "Top-5 accuracy",
+      top_10_accuracy: "Top-10 accuracy",
+      top_1_accuracy_after_opening: "Top-1 after opening",
+      median_human_move_rank: "Median human-move rank",
+      mean_observed_move_probability: "Mean observed-move probability",
+      observed_moves_with_zero_score: "Observed moves with zero score"
+    };
+
+    async function loadMetrics() {
+      const response = await fetch('/api/metrics');
+      if (!response.ok) throw new Error(await response.text());
+      const metrics = await response.json();
+      document.getElementById('metrics-title').textContent =
+        metrics.games < metrics.games_eligible
+          ? `Evaluation over a random subset of ${metrics.games} of ${metrics.games_eligible} games`
+          : `Evaluation over all ${metrics.games} games`;
+      const table = document.createElement('table');
+      for (const [key, label] of Object.entries(metricNames)) {
+        if (!(key in metrics) || metrics[key] == null) continue;
+        let value = metrics[key];
+        if (typeof value === 'number' && key !== "games" &&
+            key !== "positions" && key !== "unique_positions" &&
+            key !== "source_files" && key !== "observed_moves_with_zero_score" &&
+            key !== "median_human_move_rank") {
+          value = value.toFixed(4);
+        }
+        const row = table.insertRow();
+        row.insertCell().textContent = label;
+        row.insertCell().textContent = value;
+      }
+      document.getElementById('metrics').replaceChildren(table);
+    }
+
+    function ratingText(rating) {
+      return rating === null ? 'no rating' : `${rating} Elo`;
+    }
+
+    function playersText(game) {
+      return `Black ${ratingText(game.black_rating)} vs White ${ratingText(game.white_rating)}` +
+        (game.rated ? '' : ' (unrated game)');
+    }
+
+    async function loadGames() {
+      const response = await fetch('/api/random-games');
+      if (!response.ok) throw new Error(await response.text());
+      games = await response.json();
+      gameIndex = 0;
+      positionIndex = 0;
+      const select = document.getElementById('game-select');
+      select.replaceChildren(...games.map((game, index) => {
+        const option = document.createElement('option');
+        option.value = index;
+        option.textContent = `Game ${index + 1} (${game.positions.length + 1} moves) • ${playersText(game)}`;
+        return option;
+      }));
+      select.disabled = false;
+      document.getElementById('previous').disabled = false;
+      document.getElementById('next').disabled = false;
+      showPosition();
+    }
+
+    function showPosition() {
+      const game = games[gameIndex];
+      if (!game) return;
+      document.getElementById('game-select').value = gameIndex;
+      if (positionIndex >= game.positions.length) {
+        document.getElementById('status').textContent =
+          `Game ${gameIndex + 1}/${games.length}: finished. ${gameIndex + 1 < games.length ? 'Choose Next move for the next game.' : 'All games finished.'}`;
+        if (gameIndex + 1 < games.length) {
+          gameIndex++;
+          positionIndex = 0;
+        } else {
+          document.getElementById('next').disabled = true;
+        }
+        return;
+      }
+
+      const position = game.positions[positionIndex];
+      document.getElementById('status').textContent =
+        `Game ${gameIndex + 1}/${games.length} • Move ${positionIndex + 1}/${game.positions.length} • ` +
+        `${position.player === 1 ? 'Black' : 'White'} to move\n${playersText(game)}`;
+      document.getElementById('previous').disabled = gameIndex === 0 && positionIndex === 0;
+
+      const board = document.getElementById('board');
+      board.innerHTML = '';
+
+      const predictionByMove = new Map();
+      const maxProbability = Math.max(...position.predicted.map(([, , probability]) => probability), 0);
+      updateLegend(maxProbability);
+      position.predicted.forEach(([row, col, probability]) => {
+        predictionByMove.set(`${row},${col}`, probability);
+      });
+
+      for (let row = 0; row < position.board.length; row++) {
+        for (let col = 0; col < position.board[row].length; col++) {
+          const value = position.board[row][col];
+          const square = document.createElement('div');
+          square.className = 'square';
+
+          if (value !== 0) {
+            const stone = document.createElement('div');
+            stone.className = `stone ${value === 1 ? 'black' : 'white'}`;
+            square.appendChild(stone);
+          }
+
+          const probability = predictionByMove.get(`${row},${col}`);
+          if (probability !== undefined && value === 0) {
+            const heat = document.createElement('div');
+            heat.className = 'heatmap';
+            const normalized = maxProbability > 0 ? probability / maxProbability : 0;
+            heat.style.setProperty('--heat-color', heatColor(normalized));
+            heat.title = `Model probability: ${(probability * 100).toFixed(2)}%`;
+            square.appendChild(heat);
+          }
+
+          if (row === position.predicted[0][0] && col === position.predicted[0][1]) {
+            const top = document.createElement('div');
+            top.className = 'top-pick';
+            top.title = "Model's top pick";
+            square.appendChild(top);
+          }
+
+          if (row === position.actual[0] && col === position.actual[1]) {
+            const actual = document.createElement('div');
+            actual.className = 'actual';
+            actual.title = 'Actual human move';
+            square.appendChild(actual);
+          }
+
+          board.appendChild(square);
+        }
+      }
+
+      document.getElementById('moves').textContent =
+        `Model prediction: (${position.predicted[0][0]}, ${position.predicted[0][1]})  ` +
+        `${(position.predicted[0][2] * 100).toFixed(1)}%\n` +
+        `Actual move: (${position.actual[0]}, ${position.actual[1]})  ` +
+        `${((predictionByMove.get(`${position.actual[0]},${position.actual[1]}`) ?? 0) * 100).toFixed(1)}%`;
+    }
+
+    document.getElementById('load').addEventListener('click', async () => {
+      try {
+        await loadGames();
+      } catch (error) {
+        document.getElementById('status').textContent = error.message;
+      }
+    });
+
+    document.getElementById('game-select').addEventListener('change', event => {
+      gameIndex = Number(event.target.value);
+      positionIndex = 0;
+      document.getElementById('next').disabled = false;
+      showPosition();
+    });
+
+    document.getElementById('next').addEventListener('click', () => {
+      if (positionIndex + 1 < games[gameIndex].positions.length) {
+        positionIndex++;
+      } else if (gameIndex + 1 < games.length) {
+        gameIndex++;
+        positionIndex = 0;
+      } else {
+        document.getElementById('next').disabled = true;
+        return;
+      }
+      showPosition();
+    });
+
+    document.getElementById('previous').addEventListener('click', () => {
+      if (positionIndex > 0) {
+        positionIndex--;
+      } else if (gameIndex > 0) {
+        gameIndex--;
+        positionIndex = games[gameIndex].positions.length - 1;
+      } else {
+        return;
+      }
+      document.getElementById('next').disabled = false;
+      showPosition();
+    });
+
+    async function loadScatter() {
+      const response = await fetch('/api/player-nll');
+      if (!response.ok) throw new Error(await response.text());
+      const all = await response.json();
+      // Each point is one player in one game. Unrated games and ratings of
+      // exactly 1200 (the placeholder most unrated players carry) are left out.
+      const withNll = all.filter(p => p.nll !== null && p.rating !== null);
+      const unrated = withNll.filter(p => !p.rated).length;
+      const placeholder = withNll.filter(p => p.rated && p.rating === 1200).length;
+      const points = withNll.filter(p => p.rated && p.rating !== 1200);
+
+      const svg = document.getElementById('scatter');
+      const NS = 'http://www.w3.org/2000/svg';
+      const W = 720, H = 320, M = { top: 10, right: 16, bottom: 44, left: 52 };
+      const make = (tag, attrs, parent = svg) => {
+        const el = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+        parent.appendChild(el);
+        return el;
+      };
+      svg.replaceChildren();
+      if (points.length < 3) {
+        document.getElementById('scatter-summary').textContent = 'Not enough rated players to plot.';
+        return;
+      }
+
+      const xs = points.map(p => p.rating), ys = points.map(p => p.nll);
+      const xStep = 100;
+      const xMin = Math.floor(Math.min(...xs) / xStep) * xStep;
+      const xMax = Math.ceil(Math.max(...xs) / xStep) * xStep;
+      const yMax = Math.ceil(Math.max(...ys));
+      const x = v => M.left + ((v - xMin) / (xMax - xMin)) * (W - M.left - M.right);
+      const y = v => H - M.bottom - (v / yMax) * (H - M.top - M.bottom);
+
+      // Recessive grid and ticks.
+      for (let v = xMin; v <= xMax; v += xStep) {
+        make('line', { class: 'grid', x1: x(v), x2: x(v), y1: M.top, y2: H - M.bottom });
+        make('text', { x: x(v), y: H - M.bottom + 16, 'text-anchor': 'middle' }).textContent = v;
+      }
+      const yStep = yMax > 10 ? 2 : 1;
+      for (let v = 0; v <= yMax; v += yStep) {
+        make('line', { class: 'grid', x1: M.left, x2: W - M.right, y1: y(v), y2: y(v) });
+        make('text', { x: M.left - 8, y: y(v) + 4, 'text-anchor': 'end' }).textContent = v;
+      }
+      make('line', { class: 'axis', x1: M.left, x2: W - M.right, y1: H - M.bottom, y2: H - M.bottom });
+      make('line', { class: 'axis', x1: M.left, x2: M.left, y1: M.top, y2: H - M.bottom });
+      make('text', { class: 'axis-title', x: (M.left + W - M.right) / 2, y: H - 8, 'text-anchor': 'middle' })
+        .textContent = 'Player rating (Elo) at the time of the game';
+      make('text', {
+        class: 'axis-title', x: 0, y: 0, 'text-anchor': 'middle',
+        transform: `translate(14, ${(M.top + H - M.bottom) / 2}) rotate(-90)`,
+      }).textContent = "Mean NLL of the player's moves";
+
+      // Ordinary least squares: NLL = intercept + slope * rating, and R^2.
+      const n = points.length;
+      const mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+      let sxy = 0, sxx = 0, syy = 0;
+      for (let i = 0; i < n; i++) {
+        sxy += (xs[i] - mx) * (ys[i] - my);
+        sxx += (xs[i] - mx) ** 2;
+        syy += (ys[i] - my) ** 2;
+      }
+      const slope = sxy / sxx, intercept = my - slope * mx, r2 = (sxy * sxy) / (sxx * syy);
+
+      const tooltip = document.getElementById('scatter-tooltip');
+      points.forEach(p => {
+        const dot = make('circle', { class: 'dot', cx: x(p.rating), cy: y(p.nll), r: 4 });
+        // Larger invisible hit target than the mark.
+        const hit = make('circle', { cx: x(p.rating), cy: y(p.nll), r: 9, fill: 'transparent' });
+        hit.addEventListener('mouseenter', () => {
+          dot.classList.add('hover');
+          tooltip.textContent =
+            `${p.color === 'black' ? 'Black' : 'White'}, ${p.rating} Elo • NLL ${p.nll.toFixed(2)} ` +
+            `over ${p.scored_moves} moves`;
+          tooltip.style.display = 'block';
+          tooltip.style.left = `${x(p.rating) + 12}px`;
+          tooltip.style.top = `${y(p.nll) + 30}px`;
+        });
+        hit.addEventListener('mouseleave', () => {
+          dot.classList.remove('hover');
+          tooltip.style.display = 'none';
+        });
+      });
+      const x0 = Math.min(...xs), x1 = Math.max(...xs);
+      make('line', {
+        class: 'trend', x1: x(x0), y1: y(intercept + slope * x0), x2: x(x1), y2: y(intercept + slope * x1),
+      });
+
+      document.getElementById('scatter-summary').textContent =
+        `${n} players (each side of each rated game is one dot). Left out: ${unrated} from unrated games, ` +
+        `${placeholder} rated exactly 1200. Dashed line: NLL = ${intercept.toFixed(3)} ` +
+        `${slope >= 0 ? '+' : '−'} ${Math.abs(slope * 100).toFixed(4)} × (rating / 100), R² = ${r2.toFixed(4)}.`;
+    }
+
+    // ---------------------------------------------------------------- training charts
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const TRAIN_COLOR = '#257de0', TEST_COLOR = '#f47230';
+    // Sequential blue ramp, light -> dark; dark = low NLL = better.
+    const BLUE_RAMP = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
+
+    function svgEl(parent, tag, attrs = {}) {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      parent.appendChild(el);
+      return el;
+    }
+
+    function hexToRgb(hex) {
+      const n = parseInt(hex.slice(1), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+
+    function rampColor(t) {
+      t = Math.min(Math.max(t, 0), 1) * (BLUE_RAMP.length - 1);
+      const i = Math.min(Math.floor(t), BLUE_RAMP.length - 2), f = t - i;
+      const a = hexToRgb(BLUE_RAMP[i]), b = hexToRgb(BLUE_RAMP[i + 1]);
+      return `rgb(${a.map((v, k) => Math.round(v + (b[k] - v) * f)).join(',')})`;
+    }
+
+    const chartTooltip = document.getElementById('chart-tooltip');
+    function attachTooltip(el, text, onEnter, onLeave) {
+      el.addEventListener('mousemove', event => {
+        chartTooltip.textContent = text;
+        chartTooltip.style.display = 'block';
+        chartTooltip.style.left = `${event.clientX + 14}px`;
+        chartTooltip.style.top = `${event.clientY + 14}px`;
+      });
+      el.addEventListener('mouseenter', () => onEnter && onEnter());
+      el.addEventListener('mouseleave', () => {
+        chartTooltip.style.display = 'none';
+        if (onLeave) onLeave();
+      });
+    }
+
+    function niceTicks(lo, hi, count = 5) {
+      const raw = (hi - lo) / count;
+      const mag = 10 ** Math.floor(Math.log10(raw));
+      const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+      const ticks = [];
+      for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) ticks.push(+v.toFixed(10));
+      return ticks;
+    }
+
+    // Line chart: series = [{name, color, points: [[x, y], ...]}], optional log x and a marked x.
+    function lineChart(svg, { series, xTitle, yTitle, logX = false, markX = null, markLabel = '', xFormat = v => v }) {
+      svg.replaceChildren();
+      const W = +svg.getAttribute('width'), H = +svg.getAttribute('height');
+      const M = { top: 12, right: 80, bottom: 42, left: 56 };
+      const all = series.flatMap(s => s.points);
+      const fx = logX ? Math.log10 : v => v;
+      let x0 = Math.min(...all.map(p => fx(p[0]))), x1 = Math.max(...all.map(p => fx(p[0])));
+      let y0 = Math.min(...all.map(p => p[1])), y1 = Math.max(...all.map(p => p[1]));
+      const pad = (y1 - y0) * 0.08 || 0.1;
+      y0 -= pad; y1 += pad;
+      const x = v => M.left + ((fx(v) - x0) / (x1 - x0)) * (W - M.left - M.right);
+      const y = v => H - M.bottom - ((v - y0) / (y1 - y0)) * (H - M.top - M.bottom);
+
+      // Log axis: ticks at 1, 2 and 5 times each power of ten inside the range.
+      const xTicks = logX
+        ? Array.from({ length: Math.ceil(x1) - Math.floor(x0) + 1 }, (_, i) => Math.floor(x0) + i)
+            .flatMap(e => [1, 2, 5].map(m => m * 10 ** e))
+            .filter(v => Math.log10(v) >= x0 - 1e-9 && Math.log10(v) <= x1 + 1e-9)
+        : [...new Set(all.map(p => p[0]))].sort((a, b) => a - b);
+      for (const v of xTicks) {
+        svgEl(svg, 'line', { class: 'grid', x1: x(v), x2: x(v), y1: M.top, y2: H - M.bottom });
+        svgEl(svg, 'text', { x: x(v), y: H - M.bottom + 16, 'text-anchor': 'middle' }).textContent = xFormat(v);
+      }
+      for (const v of niceTicks(y0, y1, 5)) {
+        svgEl(svg, 'line', { class: 'grid', x1: M.left, x2: W - M.right, y1: y(v), y2: y(v) });
+        svgEl(svg, 'text', { x: M.left - 8, y: y(v) + 4, 'text-anchor': 'end' }).textContent = v;
+      }
+      svgEl(svg, 'line', { class: 'axis', x1: M.left, x2: W - M.right, y1: H - M.bottom, y2: H - M.bottom });
+      svgEl(svg, 'line', { class: 'axis', x1: M.left, x2: M.left, y1: M.top, y2: H - M.bottom });
+      svgEl(svg, 'text', { class: 'axis-title', x: (M.left + W - M.right) / 2, y: H - 6, 'text-anchor': 'middle' }).textContent = xTitle;
+      svgEl(svg, 'text', {
+        class: 'axis-title', 'text-anchor': 'middle',
+        transform: `translate(14, ${(M.top + H - M.bottom) / 2}) rotate(-90)`,
+      }).textContent = yTitle;
+
+      if (markX !== null) {
+        svgEl(svg, 'line', { class: 'best-line', x1: x(markX), x2: x(markX), y1: M.top, y2: H - M.bottom });
+        svgEl(svg, 'text', { x: x(markX) + 4, y: M.top + 10 }).textContent = markLabel;
+      }
+
+      for (const s of series) {
+        svgEl(svg, 'polyline', {
+          points: s.points.map(p => `${x(p[0])},${y(p[1])}`).join(' '),
+          fill: 'none', stroke: s.color, 'stroke-width': 2,
+        });
+        if (s.points.length <= 20) {
+          for (const p of s.points) {
+            const dot = svgEl(svg, 'circle', { cx: x(p[0]), cy: y(p[1]), r: 4, fill: s.color, stroke: '#fff', 'stroke-width': 2 });
+            const hit = svgEl(svg, 'circle', { cx: x(p[0]), cy: y(p[1]), r: 10, fill: 'transparent' });
+            attachTooltip(hit, `${s.name}\n${xTitle.split(' (')[0]}: ${xFormat(p[0])}\nNLL: ${p[1].toFixed(4)}`);
+          }
+        } else {
+          // Dense curve: hover anywhere on it for the nearest point.
+          const hit = svgEl(svg, 'polyline', {
+            points: s.points.map(p => `${x(p[0])},${y(p[1])}`).join(' '),
+            fill: 'none', stroke: 'transparent', 'stroke-width': 12,
+          });
+          hit.addEventListener('mousemove', event => {
+            const box = svg.getBoundingClientRect();
+            const mx = event.clientX - box.left;
+            const p = s.points.reduce((best, q) => Math.abs(x(q[0]) - mx) < Math.abs(x(best[0]) - mx) ? q : best);
+            chartTooltip.textContent = `${s.name}\nT: ${xFormat(p[0])}\nNLL: ${p[1].toFixed(4)}`;
+            chartTooltip.style.display = 'block';
+            chartTooltip.style.left = `${event.clientX + 14}px`;
+            chartTooltip.style.top = `${event.clientY + 14}px`;
+          });
+          hit.addEventListener('mouseleave', () => { chartTooltip.style.display = 'none'; });
+        }
+        // Direct label at the right end; the legend.
+        const last = s.points[s.points.length - 1];
+        svgEl(svg, 'circle', { class: 'label-dot', cx: W - M.right + 12, cy: y(last[1]), r: 4, fill: s.color });
+        svgEl(svg, 'text', { class: 'series-label', x: W - M.right + 20, y: y(last[1]) + 4 }).textContent = s.name;
+      }
+      // Keep the two end labels from overlapping.
+      const labels = [...svg.querySelectorAll('.series-label')];
+      if (labels.length === 2) {
+        const [a, b] = labels.map(l => +l.getAttribute('y'));
+        if (Math.abs(a - b) < 14) {
+          const shift = (14 - Math.abs(a - b)) / 2, up = a < b ? 0 : 1;
+          labels[up].setAttribute('y', +labels[up].getAttribute('y') - shift);
+          labels[1 - up].setAttribute('y', +labels[1 - up].getAttribute('y') + shift);
+          const dots = [...svg.querySelectorAll('.label-dot')];
+          dots.forEach((d, i) => d.setAttribute('cy', +labels[i].getAttribute('y') - 4));
+        }
+      }
+    }
+
+    // Heatmap: values[row][col]; rows drawn top to bottom in the order given.
+    function heatmap(svg, legend, { values, rowLabels, colLabels, rowTitle, colTitle, best, cap, tooltip }) {
+      svg.replaceChildren();
+      const W = +svg.getAttribute('width'), H = +svg.getAttribute('height');
+      const M = { top: 8, right: 16, bottom: 42, left: 56 };
+      const rows = values.length, cols = values[0].length;
+      const cw = (W - M.left - M.right) / cols, ch = (H - M.top - M.bottom) / rows;
+      const lo = Math.min(...values.flat()), hi = lo + cap;
+      const gap = 2;
+
+      values.forEach((row, r) => row.forEach((v, c) => {
+        const t = 1 - (v - lo) / (hi - lo);    // low NLL -> dark
+        const rect = svgEl(svg, 'rect', {
+          class: 'cell', x: M.left + c * cw + gap / 2, y: M.top + r * ch + gap / 2,
+          width: cw - gap, height: ch - gap, rx: 2, fill: rampColor(t),
+        });
+        attachTooltip(rect, tooltip(r, c), () => rect.classList.add('hover'), () => rect.classList.remove('hover'));
+      }));
+      if (best) {
+        svgEl(svg, 'rect', {
+          class: 'best-cell', x: M.left + best[1] * cw + 1, y: M.top + best[0] * ch + 1,
+          width: cw - 2, height: ch - 2, rx: 2, 'pointer-events': 'none',
+        });
+      }
+      const colStep = Math.ceil(cols / 11);
+      colLabels.forEach((label, c) => {
+        if (c % colStep) return;
+        svgEl(svg, 'text', { x: M.left + (c + 0.5) * cw, y: H - M.bottom + 15, 'text-anchor': 'middle' }).textContent = label;
+      });
+      rowLabels.forEach((label, r) => {
+        svgEl(svg, 'text', { x: M.left - 6, y: M.top + (r + 0.5) * ch + 4, 'text-anchor': 'end' }).textContent = label;
+      });
+      svgEl(svg, 'text', { class: 'axis-title', x: (M.left + W - M.right) / 2, y: H - 6, 'text-anchor': 'middle' }).textContent = colTitle;
+      svgEl(svg, 'text', {
+        class: 'axis-title', 'text-anchor': 'middle',
+        transform: `translate(14, ${(M.top + H - M.bottom) / 2}) rotate(-90)`,
+      }).textContent = rowTitle;
+
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.style.background = `linear-gradient(90deg, ${[...BLUE_RAMP].reverse().join(', ')})`;
+      const left = document.createElement('span'), right = document.createElement('span');
+      left.textContent = `NLL ${lo.toFixed(3)} (best)`;
+      right.textContent = `≥ ${hi.toFixed(3)}`;
+      legend.replaceChildren(left, bar, right);
+    }
+
+    function drawGammaDetail(training, gamma) {
+      const fit = training.per_gamma.find(f => f.gamma === gamma);
+      const grid = fit.grid;
+      // Rows: beta from high (top) to low (bottom).
+      const order = grid.betas.map((_, i) => i).reverse();
+      const values = order.map(i => grid.train_nll[i]);
+      let best = [0, 0];
+      values.forEach((row, r) => row.forEach((v, c) => { if (v < values[best[0]][best[1]]) best = [r, c]; }));
+      heatmap(document.getElementById('chart-alpha-beta'), document.getElementById('legend-alpha-beta'), {
+        values,
+        rowLabels: order.map(i => grid.betas[i]),
+        colLabels: grid.alphas.map(a => a.toFixed(2)),
+        rowTitle: 'beta', colTitle: 'alpha (0 = defend only, 1 = attack only)',
+        best, cap: 0.5,
+        tooltip: (r, c) =>
+          `alpha ${grid.alphas[c].toFixed(2)}, beta ${grid.betas[order[r]]}\n` +
+          `fitted T ${grid.T[order[r]][c].toPrecision(4)}\ntrain NLL ${values[r][c].toFixed(4)}`,
+      });
+
+      const curve = fit.T_curve;
+      lineChart(document.getElementById('chart-T'), {
+        series: [
+          { name: 'Train', color: TRAIN_COLOR, points: curve.T.map((T, i) => [T, curve.train_nll[i]]) },
+          { name: 'Test', color: TEST_COLOR, points: curve.T.map((T, i) => [T, curve.test_nll[i]]) },
+        ],
+        xTitle: 'T (temperature, log scale)', yTitle: 'Mean NLL per move',
+        logX: true, markX: fit.T, markLabel: `fitted T = ${fit.T.toPrecision(3)}`,
+        xFormat: v => String(+v.toPrecision(3)),
+      });
+    }
+
+    async function loadTraining() {
+      const response = await fetch('/api/training');
+      if (!response.ok) {
+        document.getElementById('training-summary').textContent =
+          response.status === 404 ? 'No training results yet. Run: python train_model.py' : await response.text();
+        return;
+      }
+      const training = await response.json();
+      const best = training.best;
+      document.getElementById('training-summary').textContent =
+        `Fitted on ${training.train_games} games (${training.train_moves} moves), scored on ${training.test_games} ` +
+        `other games (${training.test_moves} moves), seed ${training.seed}. Best on training NLL: ` +
+        `gamma ${best.gamma}, alpha ${best.alpha.toFixed(2)}, beta ${best.beta.toFixed(2)}, ` +
+        `T ${best.T.toPrecision(3)} → train NLL ${best.train_nll.toFixed(4)}, test NLL ${best.test_nll.toFixed(4)}.`;
+      document.getElementById('training-charts').hidden = false;
+
+      const fits = training.per_gamma;
+      lineChart(document.getElementById('chart-gamma'), {
+        series: [
+          { name: 'Train', color: TRAIN_COLOR, points: fits.map(f => [f.gamma, f.train_nll]) },
+          { name: 'Test', color: TEST_COLOR, points: fits.map(f => [f.gamma, f.test_nll]) },
+        ],
+        xTitle: 'gamma (line exponent)', yTitle: 'Mean NLL per move',
+        markX: best.gamma, markLabel: 'best',
+      });
+
+      // gamma x alpha: for each cell, the best beta (T already fitted per cell).
+      const alphas = fits[0].grid.alphas;
+      const cells = fits.map(f => alphas.map((_, c) => {
+        let bestRow = 0;
+        f.grid.train_nll.forEach((row, r) => { if (row[c] < f.grid.train_nll[bestRow][c]) bestRow = r; });
+        return { nll: f.grid.train_nll[bestRow][c], beta: f.grid.betas[bestRow], T: f.grid.T[bestRow][c] };
+      }));
+      const values = cells.map(row => row.map(cell => cell.nll));
+      let bestCell = [0, 0];
+      values.forEach((row, r) => row.forEach((v, c) => { if (v < values[bestCell[0]][bestCell[1]]) bestCell = [r, c]; }));
+      heatmap(document.getElementById('chart-gamma-alpha'), document.getElementById('legend-gamma-alpha'), {
+        values,
+        rowLabels: fits.map(f => f.gamma),
+        colLabels: alphas.map(a => a.toFixed(2)),
+        rowTitle: 'gamma', colTitle: 'alpha (0 = defend only, 1 = attack only)',
+        best: bestCell, cap: 1.0,
+        tooltip: (r, c) =>
+          `gamma ${fits[r].gamma}, alpha ${alphas[c].toFixed(2)}\n` +
+          `best beta ${cells[r][c].beta}, fitted T ${cells[r][c].T.toPrecision(4)}\n` +
+          `train NLL ${cells[r][c].nll.toFixed(4)}`,
+      });
+
+      const select = document.getElementById('train-gamma');
+      select.replaceChildren(...fits.map(f => {
+        const option = document.createElement('option');
+        option.value = f.gamma;
+        option.textContent = `gamma = ${f.gamma}${f.gamma === best.gamma ? ' (best)' : ''}`;
+        return option;
+      }));
+      select.value = best.gamma;
+      select.addEventListener('change', () => drawGammaDetail(training, Number(select.value)));
+      drawGammaDetail(training, best.gamma);
+    }
+
+    async function loadModel() {
+      const response = await fetch('/api/model');
+      if (!response.ok) throw new Error(await response.text());
+      const info = await response.json();
+      document.getElementById('model-name').textContent = `Model: ${info.model_type}`;
+      document.getElementById('model-description').textContent = info.description;
+      const table = document.getElementById('priors');
+      table.replaceChildren();
+      if (!info.priors.length) return;
+      const head = table.createTHead().insertRow();
+      for (const label of ['Prior', 'Value', 'Meaning']) {
+        const th = document.createElement('th');
+        th.textContent = label;
+        head.appendChild(th);
+      }
+      const body = table.createTBody();
+      for (const prior of info.priors) {
+        const row = body.insertRow();
+        row.insertCell().textContent = prior.name;
+        row.insertCell().textContent = prior.value;
+        row.insertCell().textContent = prior.description;
+      }
+    }
+
+    loadModel().catch(error => {
+      document.getElementById('model-name').textContent = error.message;
+    });
+
+    loadMetrics().catch(error => {
+      document.getElementById('metrics').textContent = error.message;
+    });
+
+    loadTraining().catch(error => {
+      document.getElementById('training-summary').textContent = error.message;
+    });
+
+    loadScatter().catch(error => {
+      document.getElementById('scatter-summary').textContent = error.message;
+    });
+  </script>
+</body>
+</html>

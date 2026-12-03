@@ -5,6 +5,7 @@ from urllib.request import Request, urlopen
 import gzip
 import hashlib
 import json
+import random
 import zipfile
 
 import numpy as np
@@ -245,6 +246,16 @@ def iter_sgf_texts(directory):
             yield str(path), path.read_text(encoding="utf-8-sig")
 
 
+def _sgf_rating(root, prop):
+    """Player rating from BR/WR, e.g. '1179 Elo' -> 1179, or None if absent."""
+    value = root.get(prop, [""])[0].strip()
+    number = value.split()[0] if value else ""
+    try:
+        return int(float(number))
+    except ValueError:
+        return None
+
+
 def _sgf_ruleset(root):
     value = root.get("XR", root.get("RU", ["UNKNOWN"]))[0].strip().upper()
     if "FREESTYLE" in value:
@@ -262,13 +273,24 @@ def evaluate_sgf_directory(
     black=1,
     white=-1,
     allowed_rulesets=None,
+    use_last_move=False,
+    max_games=None,
+    seed=None,
 ):
-    """Evaluate SGF main lines, optionally filtering to compatible rulesets."""
+    """Evaluate SGF main lines, optionally filtering to compatible rulesets.
+
+    With use_last_move, the model is called as
+    move_probabilities(board, player, last_move), where last_move is the
+    (row, column) of that player's previous move in the game, or None.
+
+    With max_games, only a random subset of that many eligible games is
+    evaluated; seed makes the subset repeatable.
+    """
     states = {}
     games_seen = 0
-    games_evaluated = 0
     games_skipped_ruleset = Counter()
     sources = 0
+    eligible_games = []
 
     for source, text in iter_sgf_texts(directory):
         sources += 1
@@ -279,20 +301,33 @@ def evaluate_sgf_directory(
             if allowed_rulesets is not None and rule not in allowed_rulesets:
                 games_skipped_ruleset[rule] += 1
                 continue
-            games_evaluated += 1
-            for board, player, move in _iter_game_transitions(
-                game_moves,
-                board_size,
-                empty,
-                black,
-                white,
-                f"{source} game {games_seen}",
-            ):
-                state_key = (player, board.tobytes())
-                state = states.setdefault(
-                    state_key, [board.copy(), player, Counter()]
-                )
-                state[2][move] += 1
+            eligible_games.append((f"{source} game {games_seen}", game_moves))
+
+    games_eligible = len(eligible_games)
+    if max_games is not None and max_games < games_eligible:
+        eligible_games = random.Random(seed).sample(eligible_games, max_games)
+    games_evaluated = len(eligible_games)
+
+    # Which game each scored move came from, for the per-game results.
+    state_games = {}
+    game_lengths = []
+    for game_index, (game_name, game_moves) in enumerate(eligible_games):
+        last_moves = {}
+        game_lengths.append(0)
+        for move_index, (board, player, move) in enumerate(_iter_game_transitions(
+            game_moves, board_size, empty, black, white, game_name
+        )):
+            game_lengths[game_index] += 1
+            last_move = last_moves.get(player) if use_last_move else None
+            last_moves[player] = move
+            if move_index == 0:
+                continue
+            state_key = (player, board.tobytes(), last_move)
+            state = states.setdefault(
+                state_key, [board.copy(), player, Counter(), last_move]
+            )
+            state[2][move] += 1
+            state_games.setdefault(state_key, []).append((game_index, player, move))
 
     if not states:
         raise ValueError(
@@ -300,7 +335,7 @@ def evaluate_sgf_directory(
             f"games seen={games_seen}, ruleset-filtered={dict(games_skipped_ruleset)}"
         )
 
-    positions = sum(sum(move_counts.values()) for _, _, move_counts in states.values())
+    positions = sum(sum(move_counts.values()) for _, _, move_counts, _ in states.values())
     tv_sum = 0.0
     nll_sum = 0.0
     nll_positions = 0
@@ -315,8 +350,15 @@ def evaluate_sgf_directory(
     rank_counts = np.zeros(board_size * board_size, dtype=np.int64)
     choice_example = None
     example_key = (-1, -1)
-    for board, player, move_counts in states.values():
-        probabilities = move_probabilities(board, player)
+    # Per (game, player) sums: each side of a game is scored separately.
+    player_nll_sum = Counter()
+    player_nll_moves = Counter()
+    player_zero_moves = Counter()
+    for state_key, (board, player, move_counts, last_move) in states.items():
+        if use_last_move:
+            probabilities = move_probabilities(board, player, last_move)
+        else:
+            probabilities = move_probabilities(board, player)
         total = sum(move_counts.values())
         stones_on_board = int(np.count_nonzero(board))
         # Equal probabilities keep a fixed order, so a flat policy has one first choice.
@@ -356,6 +398,13 @@ def evaluate_sgf_directory(
                 top5_correct += count
             if rank < 10:
                 top10_correct += count
+        for game_index, mover, move in state_games[state_key]:
+            probability = probabilities[move]
+            if probability == 0.0:
+                player_zero_moves[game_index, mover] += 1
+            else:
+                player_nll_sum[game_index, mover] -= np.log(probability)
+                player_nll_moves[game_index, mover] += 1
         variety = (len(move_counts), total)
         if stones_on_board >= 4 and total >= 10 and variety > example_key:
             example_key = variety
@@ -371,6 +420,7 @@ def evaluate_sgf_directory(
         "source_files": sources,
         "games": games_evaluated,
         "games_seen": games_seen,
+        "games_eligible": games_eligible,
         "games_skipped_ruleset": dict(games_skipped_ruleset),
         "positions": positions,
         "unique_positions": len(states),
@@ -388,4 +438,26 @@ def evaluate_sgf_directory(
         "observed_moves_with_zero_score": zero_score_moves,
         "human_move_rank_counts": rank_counts.tolist(),
         "choice_example": choice_example,
+        # One entry per player per evaluated game (black and white separately):
+        # the player's rating from the SGF (None if missing), whether the game
+        # was rated, the game's total moves, the model's mean negative
+        # log-likelihood over that player's scored moves (None if none), and
+        # that player's moves left out of the mean for having probability 0.
+        "per_player": [
+            {
+                "game": index,
+                "color": "black" if mover == black else "white",
+                "rating": _sgf_rating(eligible_games[index][1][0], prop),
+                "rated": eligible_games[index][1][0].get("XRT", [""])[0] == "rated",
+                "game_moves": game_lengths[index],
+                "scored_moves": int(player_nll_moves[index, mover]),
+                "nll": (
+                    float(player_nll_sum[index, mover] / player_nll_moves[index, mover])
+                    if player_nll_moves[index, mover] else None
+                ),
+                "zero_probability_moves": int(player_zero_moves[index, mover]),
+            }
+            for index in range(games_evaluated)
+            for mover, prop in ((black, "BR"), (white, "WR"))
+        ],
     }

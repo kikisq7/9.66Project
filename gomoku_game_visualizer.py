@@ -182,10 +182,12 @@ def configure_model(
             use_last_move=True,
             info={
                 "model_type": "priors",
-                "description": "Scores open lines for both players, mixes offense and "
-                               "defense, favors local moves, then softmax with a "
-                               "temperature.",
+                "description": "Takes an immediate win, otherwise blocks an immediate "
+                               "loss, and otherwise scores open lines for both "
+                               "players, mixes offense and defense, favors local "
+                               "moves, then softmax with a temperature.",
                 "priors": describe_priors({
+                    "forced": "on",
                     "alpha": f"{alpha:g}",
                     "beta": f"{beta:g}",
                     "gamma": f"{gamma:g}",

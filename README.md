@@ -82,7 +82,9 @@ s(i, j) ← β · s(i, j)   if last_move = (r, c) and (|i − r| > 2 or |j − c
 f(i, j) = s(i, j) / T
 ```
 
-**Step 3, probabilities.** `P = softmax(f)` over empty squares, with occupied squares set to −∞ before the softmax, so they get 0.
+**Step 3, forced moves.** A square wins if a 5-cell window through it holds four stones of the side to move and no opponent stone. A square blocks if a window through it holds four opponent stones and no stone of the side to move. When any winning square exists, only those squares remain. Otherwise, when any blocking square exists, only those squares remain. Otherwise every empty square remains.
+
+**Step 4, probabilities.** `P = softmax(f)` over the squares that remain. Every other square is set to −∞ before the softmax, so it gets 0. Several forced squares are still ranked by f.
 
 | Parameter | Range | Meaning |
 |---|---|---|
@@ -114,7 +116,7 @@ Parameter descriptions shown in the visualizer come from `PRIOR_DESCRIPTIONS` in
 | Top-1 after opening | Top-1 over positions with at least 3 stones |
 | Median human-move rank | Median rank of the human move in the model's ordering (1 = top) |
 | Mean observed-move probability | Mean P_model(human move) |
-| Observed moves with zero score | Human moves the model gave probability 0; only the base model can produce these |
+| Observed moves with zero score | Human moves the model gave probability 0. The base model does this for a move in no open line while some other square has one. The priors model does this when the human misses an immediate win or fails to block an immediate loss |
 
 The evaluator also returns `per_player`, one entry for each side of each evaluated game: the player's colour and rating (from the SGF `BR`/`WR` fields), whether the game was rated, the game's length, and the mean NLL over that player's scored moves, plus how many of their moves were left out for having probability 0.
 

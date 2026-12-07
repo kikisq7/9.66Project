@@ -17,6 +17,10 @@ DEFAULT_GAMMA = 2.0
 # One line per prior, shown at the top of the visualizer. Add new priors here
 # (and pass their values through configure_model) and the page lists them too.
 PRIOR_DESCRIPTIONS = {
+    "forced": "Immediate wins and blocks, on. If a square completes five for the "
+              "side to move, only those squares can be played. Otherwise, if the "
+              "opponent can complete five, only the blocking squares can be played. "
+              "When several squares qualify, the score below ranks them.",
     "alpha": "Aggression, 0 to 1. 1 = only extends its own lines, "
              "0 = only blocks the opponent, 0.5 = weighs both equally.",
     "beta": "Locality, 0 to 1. Weight on moves outside the 5x5 square around the "
@@ -58,6 +62,56 @@ def _window_coordinates(size, length=LINE):
             np.concatenate(cols).copy(),
         )
     return _WINDOW_COORDINATES[key]
+
+
+def forced_move_mask(board):
+    """Squares the forced-move rule allows, from the current player's view.
+
+    A square wins when a 5-cell window through it holds four of the current
+    player's stones and nothing else. A square blocks when a window through it
+    holds four opponent stones and nothing else. Winning squares replace the
+    legal set when any exist; otherwise blocking squares do; otherwise every
+    empty square is allowed.
+    """
+    board = np.asarray(board)
+    rows, cols = _window_coordinates(board.shape[0])
+    values = board[rows, cols]
+    own_count = np.count_nonzero(values == 1, axis=1)
+    opponent_count = np.count_nonzero(values == -1, axis=1)
+    empty = values == EMPTY
+    def cells(count, other):
+        chosen = np.zeros(board.shape, dtype=bool)
+        windows = (count == LINE - 1) & (other == 0)
+        if np.any(windows):
+            chosen[rows[windows][empty[windows]], cols[windows][empty[windows]]] = True
+        return chosen
+
+    winning = cells(own_count, opponent_count)
+    if winning.any():
+        return winning
+    blocking = cells(opponent_count, own_count)
+    if blocking.any():
+        return blocking
+    return board == EMPTY
+
+
+def forced_support(own, opp, legal, incidence):
+    """Batch form of forced_move_mask, for the training cache.
+
+    own, opp: (positions, windows) stone counts. legal: (positions, cells).
+    incidence: (windows, cells). Returns a boolean support of the same shape
+    as legal.
+    """
+    win = ((own == LINE - 1) & (opp == 0)).astype(np.float64) @ incidence > 0
+    block = ((opp == LINE - 1) & (own == 0)).astype(np.float64) @ incidence > 0
+    win &= legal
+    block &= legal
+    has_win = win.any(axis=1)
+    has_block = block.any(axis=1) & ~has_win
+    support = legal.copy()
+    support[has_win] = win[has_win]
+    support[has_block] = block[has_block]
+    return support
 
 
 def score_components(board, gamma=DEFAULT_GAMMA):
@@ -134,7 +188,10 @@ def predict_next_move(
     T_schedule: optional [T_start, T_end, moves]; when given, T is ignored and
         the temperature comes from scheduled_temperature. Off by default.
     gamma: line exponent; each open window scores (k + 1)^gamma. Default 2.
-    Returns an n x n array summing to 1, with 0 on occupied cells.
+    An immediate win is taken, and otherwise an immediate loss is blocked,
+    before the softmax. Several such squares are ranked by the score.
+    Returns an n x n array summing to 1, with 0 on occupied cells and on
+    empty cells the forced-move rule rules out.
     """
     board = np.asarray(board)
     if T_schedule is not None:
@@ -157,11 +214,11 @@ def predict_next_move(
         row, col = last_move
         if not (0 <= row < board.shape[0] and 0 <= col < board.shape[1]):
             raise ValueError(f"last_move {last_move} is off the board")
-    legal = board == EMPTY
-    if not legal.any():
+    if not np.any(board == EMPTY):
         raise ValueError("board has no empty cells")
 
-    f = np.where(legal, score_map(board, last_move, alpha, beta, T, gamma), -np.inf)
+    allowed = forced_move_mask(board)
+    f = np.where(allowed, score_map(board, last_move, alpha, beta, T, gamma), -np.inf)
     weights = np.exp(f - f.max())
     return weights / weights.sum()
 

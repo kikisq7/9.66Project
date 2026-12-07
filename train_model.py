@@ -6,6 +6,9 @@ Outer loop: gamma over a fixed grid.
 Inner loop: alpha x beta grid, with T solved exactly for each pair (the NLL is
 convex in 1/T, so a few Newton steps find the optimum), then a finer
 alpha x beta pass around the best point.
+The forced-move rule is not fit: an immediate win, or else an immediate block,
+is required before the softmax. Moves that miss one are left out of the mean,
+the same way the evaluator drops probability-0 moves.
 Every parameter, gamma included, is chosen on the training games; the test
 games are only scored.
 
@@ -112,6 +115,8 @@ class Dataset:
         self.own = (boards == 1).astype(np.float64) @ incidence.T
         self.opp = (boards == -1).astype(np.float64) @ incidence.T
         self.rows = np.arange(self.n)
+        # Softmax support. Immediate wins, otherwise immediate blocks.
+        self.support = model.forced_support(self.own, self.opp, self.legal, self.incidence)
 
     def threat_maps(self, gamma):
         """g_off, g_def (N, 225) for this gamma, same as model.score_components
@@ -132,8 +137,12 @@ def scores(g_off, g_def, local, alpha, beta):
 
 def nll_and_derivatives(s, legal, observed, rows, theta):
     """
-    Mean NLL of observed moves under softmax(theta * s) over legal squares,
+    Mean NLL of observed moves under softmax(theta * s) over `legal` squares,
     with its first and second derivatives in theta = 1 / T.
+
+    `legal` is the forced-move support, so a human move outside it has
+    probability 0. Those moves are left out of the mean, matching the
+    evaluator, and they do not enter the derivatives.
     """
     z = np.where(legal, theta * s, -np.inf)
     z_max = z.max(axis=1, keepdims=True)
@@ -144,13 +153,16 @@ def nll_and_derivatives(s, legal, observed, rows, theta):
     mean_s = (p * s_legal).sum(axis=1)
     var_s = (p * s_legal * s_legal).sum(axis=1) - mean_s ** 2
     s_obs = s[rows, observed]
-    nll = (np.log(total) + z_max[:, 0] - theta * s_obs).mean()
-    return nll, (mean_s - s_obs).mean(), max(var_s.mean(), 1e-12)
+    inside = legal[rows, observed]
+    if not np.any(inside):
+        return np.inf, 0.0, 1e-12
+    nll = (np.log(total) + z_max[:, 0] - theta * s_obs)[inside].mean()
+    return nll, (mean_s - s_obs)[inside].mean(), max(var_s[inside].mean(), 1e-12)
 
 
 def best_theta(s, data, theta, tol=1e-7, max_steps=30):
     """Newton's method on the convex NLL(theta); returns (nll, theta)."""
-    nll, grad, hess = nll_and_derivatives(s, data.legal, data.observed, data.rows, theta)
+    nll, grad, hess = nll_and_derivatives(s, data.support, data.observed, data.rows, theta)
     for _ in range(max_steps):
         step = grad / hess
         new_theta = theta - step
@@ -158,13 +170,13 @@ def best_theta(s, data, theta, tol=1e-7, max_steps=30):
             step /= 2
             new_theta = theta - step
         new_nll, new_grad, new_hess = nll_and_derivatives(
-            s, data.legal, data.observed, data.rows, new_theta
+            s, data.support, data.observed, data.rows, new_theta
         )
         if new_nll > nll:              # damp an overshoot
             step /= 2
             new_theta = theta - step
             new_nll, new_grad, new_hess = nll_and_derivatives(
-                s, data.legal, data.observed, data.rows, new_theta
+                s, data.support, data.observed, data.rows, new_theta
             )
         theta, nll, grad, hess = new_theta, new_nll, new_grad, new_hess
         if abs(grad) < tol:
@@ -174,7 +186,7 @@ def best_theta(s, data, theta, tol=1e-7, max_steps=30):
 
 def nll_at(data, maps, alpha, beta, T):
     s = scores(*maps, data.local, alpha, beta)
-    return nll_and_derivatives(s, data.legal, data.observed, data.rows, 1.0 / T)[0]
+    return nll_and_derivatives(s, data.support, data.observed, data.rows, 1.0 / T)[0]
 
 
 # ---------------------------------------------------------------- search
@@ -239,19 +251,27 @@ def check_against_model(data, games, params, limit=2000):
     """
     boards, last_moves, observed = positions_from_games(games)
     count = min(limit, len(boards))
-    slow = 0.0
-    for board, last, move in zip(boards[:count], last_moves[:count], observed[:count]):
+    slow = np.empty(count)
+    for index, (board, last, move) in enumerate(
+        zip(boards[:count], last_moves[:count], observed[:count])
+    ):
         p = model.predict_next_move(
-            board.reshape(SIZE, SIZE), None if last[0] < 0 else tuple(last),
+            board.reshape(SIZE, SIZE), None if last[0] < 0 else (int(last[0]), int(last[1])),
             params["alpha"], params["beta"], params["T"], gamma=params["gamma"],
         )
-        slow -= np.log(p.reshape(-1)[move])
+        probability = p.reshape(-1)[move]
+        slow[index] = -np.log(probability) if probability > 0 else np.inf
     g_off, g_def = data.threat_maps(params["gamma"])
     s = scores(g_off[:count], g_def[:count], data.local[:count], params["alpha"], params["beta"])
+    support = data.support[:count]
+    inside = support[np.arange(count), observed[:count]]
+    if not np.array_equal(inside, np.isfinite(slow)):
+        raise RuntimeError("forced-move support disagrees with predict_next_move")
     fast = nll_and_derivatives(
-        s, data.legal[:count], data.observed[:count], np.arange(count), 1.0 / params["T"]
+        s, support, observed[:count], np.arange(count), 1.0 / params["T"]
     )[0]
-    return fast, slow / count, count
+    finite = slow[inside]
+    return fast, float(finite.mean()) if inside.any() else np.inf, count
 
 
 # ---------------------------------------------------------------- main
@@ -270,9 +290,14 @@ def main():
     incidence = window_incidence()
     train = Dataset(train_games, incidence)
     test = Dataset(test_games, incidence)
+    def excluded(data):
+        return int((~data.support[np.arange(data.n), data.observed]).sum())
+
     print(f"Train: {len(train_games)} games, {train.n} moves   "
           f"Test: {len(test_games)} games, {test.n} moves   "
-          f"(loaded in {time.perf_counter() - start:.1f}s)\n")
+          f"(loaded in {time.perf_counter() - start:.1f}s)")
+    print(f"Forced-rule exclusions (missed win or block): "
+          f"train {excluded(train)}, test {excluded(test)}\n")
 
     header = f"{'gamma':>6} {'alpha':>6} {'beta':>6} {'T':>9} {'train NLL':>10} {'test NLL':>9} {'time':>6}"
     print(header)

@@ -41,6 +41,13 @@ python gomoku_game_visualizer.py --model_type priors --T_schedule 0.5 0.2 20
 
 The page lists the model and its parameter values, the metrics, a scatter plot of each player's rating against the model's mean NLL on that player's moves (one dot per side per rated game; players listed at exactly 1200, a placeholder most unrated players carry, are left out), with the least-squares line `NLL = intercept + slope × rating` and its R², a "Training results" section (when `train_results.json` exists, from `python train_model.py`) with NLL against gamma, NLL heatmaps over gamma × alpha and alpha × beta, and NLL against T, and 10 fixed games to step through. Each empty square is coloured by model probability, with the scale running from 0 to the position's highest probability. A white dot marks the model's top pick and a cyan ring marks the move the human played.
 
+**Posterior fit:** `train_posterior.py` computes the posterior over (alpha, beta, gamma, T) on a grid, refines the grid around each parameter's 95% credible interval, and writes the posterior-mean values to `train_results.json` as the parameters `--best` uses. The previous file is copied to `train_results.backup.json`, and its `train_model.py` charts are carried over, so the page shows both. It also writes `posterior_grid.npz` (final-round log-likelihood array, grid values, log p(D)). Training games are drawn from outside the visualizer's 500-game evaluation subset.
+
+```bash
+python train_posterior.py --estimate    # times 20 games, prints an estimate for the full job, writes nothing
+python train_posterior.py               # --n_train 500 --refine_rounds 2
+```
+
 **Notebook:** running `gomoku_base_model.ipynb` top to bottom downloads any missing archives and evaluates the base model on all games.
 
 **From Python:**

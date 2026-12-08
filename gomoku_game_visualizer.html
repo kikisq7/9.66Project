@@ -41,6 +41,9 @@
     .chart .best-cell { fill: none; stroke: #111; stroke-width: 2.5; }
     .chart .cell.hover { stroke: #111; stroke-width: 1.5; }
     .heat-legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #555; margin: 4px 0 0 52px; }
+    .posterior-grid { display: grid; grid-template-columns: repeat(2, 352px); gap: 8px 16px; }
+    .posterior-grid .heat-legend { margin-bottom: 8px; }
+    .posterior-grid .heat-legend .bar { width: 160px; }
     .heat-legend .bar { width: 240px; height: 12px; border: 1px solid #bbb; }
     #chart-tooltip {
       position: fixed; pointer-events: none; display: none; z-index: 20;
@@ -166,7 +169,15 @@
   <div class="chart-section" id="training">
     <h2>Training results</h2>
     <div class="chart-note" id="training-summary">Loading training results...</div>
+    <div id="posterior-charts" hidden>
+      <h3>Posterior over the parameters (train_posterior.py)</h3>
+      <div class="chart-note" id="posterior-summary"></div>
+      <div class="chart-note">Each panel is the 2D marginal posterior of one parameter pair on the final refined grid, summed over the other two parameters; darker = more probable. gamma and T axes are log-spaced. Outlined cell: highest marginal probability.</div>
+      <div class="posterior-grid" id="posterior-grid"></div>
+    </div>
     <div id="training-charts" hidden>
+      <h3 id="ml-title" hidden>Maximum-likelihood grid (train_model.py)</h3>
+      <div class="chart-note" id="ml-summary" hidden></div>
       <h3>Best NLL at each gamma (alpha, beta and T fitted on the training games)</h3>
       <div class="chart-note">Lower is better. The dashed line marks the gamma chosen on training NLL.</div>
       <svg class="chart" id="chart-gamma" width="720" height="260"></svg>
@@ -673,17 +684,19 @@
     }
 
     // Heatmap: values[row][col]; rows drawn top to bottom in the order given.
-    function heatmap(svg, legend, { values, rowLabels, colLabels, rowTitle, colTitle, best, cap, tooltip }) {
+    function heatmap(svg, legend, { values, rowLabels, colLabels, rowTitle, colTitle, best, cap, tooltip, darkHigh = false, legendText = null, maxColLabels = 11 }) {
       svg.replaceChildren();
       const W = +svg.getAttribute('width'), H = +svg.getAttribute('height');
       const M = { top: 8, right: 16, bottom: 42, left: 56 };
       const rows = values.length, cols = values[0].length;
       const cw = (W - M.left - M.right) / cols, ch = (H - M.top - M.bottom) / rows;
-      const lo = Math.min(...values.flat()), hi = lo + cap;
+      // Default: dark = lowest value, scale capped at lo + cap. darkHigh: 0 to the highest value.
+      const lo = darkHigh ? 0 : Math.min(...values.flat());
+      const hi = darkHigh ? (Math.max(...values.flat()) || 1) : lo + cap;
       const gap = 2;
 
       values.forEach((row, r) => row.forEach((v, c) => {
-        const t = 1 - (v - lo) / (hi - lo);    // low NLL -> dark
+        const t = darkHigh ? (v - lo) / (hi - lo) : 1 - (v - lo) / (hi - lo);
         const rect = svgEl(svg, 'rect', {
           class: 'cell', x: M.left + c * cw + gap / 2, y: M.top + r * ch + gap / 2,
           width: cw - gap, height: ch - gap, rx: 2, fill: rampColor(t),
@@ -696,7 +709,7 @@
           width: cw - 2, height: ch - 2, rx: 2, 'pointer-events': 'none',
         });
       }
-      const colStep = Math.ceil(cols / 11);
+      const colStep = Math.ceil(cols / maxColLabels);
       colLabels.forEach((label, c) => {
         if (c % colStep) return;
         svgEl(svg, 'text', { x: M.left + (c + 0.5) * cw, y: H - M.bottom + 15, 'text-anchor': 'middle' }).textContent = label;
@@ -712,10 +725,11 @@
 
       const bar = document.createElement('div');
       bar.className = 'bar';
-      bar.style.background = `linear-gradient(90deg, ${[...BLUE_RAMP].reverse().join(', ')})`;
+      bar.style.background =
+        `linear-gradient(90deg, ${(darkHigh ? BLUE_RAMP : [...BLUE_RAMP].reverse()).join(', ')})`;
       const left = document.createElement('span'), right = document.createElement('span');
-      left.textContent = `NLL ${lo.toFixed(3)} (best)`;
-      right.textContent = `≥ ${hi.toFixed(3)}`;
+      left.textContent = legendText ? legendText[0] : `NLL ${lo.toFixed(3)} (best)`;
+      right.textContent = legendText ? legendText[1] : `≥ ${hi.toFixed(3)}`;
       legend.replaceChildren(left, bar, right);
     }
 
@@ -750,6 +764,49 @@
       });
     }
 
+    // Six 2D marginal posteriors, one per parameter pair, from train_posterior.py.
+    function drawPosterior(posterior) {
+      const fmt = v => String(+v.toPrecision(3));
+      const names = ['alpha', 'beta', 'gamma', 'T'];
+      const title = name => (name === 'gamma' || name === 'T') ? `${name} (log scale)` : name;
+      document.getElementById('posterior-summary').textContent =
+        `${posterior.train_games} training games (${posterior.train_moves} moves), every move counted, ` +
+        `lapse rate ${posterior.eps}, log p(D) = ${posterior.log_evidence.toFixed(1)}. ` +
+        names.map(n => `${n}: mean ${fmt(posterior.mean[n])}, 95% interval ${fmt(posterior.ci95[n][0])} to ` +
+                       `${fmt(posterior.ci95[n][1])}, MAP ${fmt(posterior.map[n])}`).join('; ') + '.';
+      const container = document.getElementById('posterior-grid');
+      container.replaceChildren();
+      for (const [pair, marginal] of Object.entries(posterior.marginals)) {
+        const [xName, yName] = pair.split('-');
+        const xs = posterior.grid[xName], ys = posterior.grid[yName];
+        // marginal[i][j] = p(x_i, y_j). Rows: y from high (top) to low (bottom).
+        const order = ys.map((_, j) => j).reverse();
+        const values = order.map(j => xs.map((_, i) => marginal[i][j]));
+        let best = [0, 0];
+        values.forEach((row, r) => row.forEach((v, c) => { if (v > values[best[0]][best[1]]) best = [r, c]; }));
+        const panel = document.createElement('div');
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'chart');
+        svg.setAttribute('width', 352);
+        svg.setAttribute('height', 250);
+        const legend = document.createElement('div');
+        legend.className = 'heat-legend';
+        panel.append(svg, legend);
+        container.appendChild(panel);
+        heatmap(svg, legend, {
+          values,
+          rowLabels: order.map(j => fmt(ys[j])),
+          colLabels: xs.map(fmt),
+          rowTitle: title(yName), colTitle: title(xName),
+          best, darkHigh: true, maxColLabels: 6,
+          legendText: ['p = 0', values[best[0]][best[1]].toPrecision(3)],
+          tooltip: (r, c) =>
+            `${xName} ${fmt(xs[c])}, ${yName} ${fmt(ys[order[r]])}\nposterior ${values[r][c].toPrecision(3)}`,
+        });
+      }
+      document.getElementById('posterior-charts').hidden = false;
+    }
+
     async function loadTraining() {
       const response = await fetch('/api/training');
       if (!response.ok) {
@@ -758,12 +815,32 @@
         return;
       }
       const training = await response.json();
-      const best = training.best;
-      document.getElementById('training-summary').textContent =
-        `Fitted on ${training.train_games} games (${training.train_moves} moves), scored on ${training.test_games} ` +
-        `other games (${training.test_moves} moves), seed ${training.seed}. Best on training NLL: ` +
-        `gamma ${best.gamma}, alpha ${best.alpha.toFixed(2)}, beta ${best.beta.toFixed(2)}, ` +
-        `T ${best.T.toPrecision(3)} → train NLL ${best.train_nll.toFixed(4)}, test NLL ${best.test_nll.toFixed(4)}.`;
+      // After train_posterior.py, the file's header describes the posterior fit
+      // and ml_fit holds the header train_model.py wrote for the per-gamma charts.
+      const ml = training.posterior ? training.ml_fit : training;
+      const mlSummary = ml && ml.best ?
+        `Fitted on ${ml.train_games} games (${ml.train_moves} moves), scored on ${ml.test_games} ` +
+        `other games (${ml.test_moves} moves), seed ${ml.seed}. Best on training NLL: ` +
+        `gamma ${ml.best.gamma}, alpha ${ml.best.alpha.toFixed(2)}, beta ${ml.best.beta.toFixed(2)}, ` +
+        `T ${ml.best.T.toPrecision(3)} → train NLL ${ml.best.train_nll.toFixed(4)}, test NLL ${ml.best.test_nll.toFixed(4)}.` : '';
+      if (training.posterior) {
+        const mean = training.best;
+        document.getElementById('training-summary').textContent =
+          `--best uses the posterior mean from train_posterior.py: gamma ${mean.gamma.toPrecision(3)}, ` +
+          `alpha ${mean.alpha.toPrecision(3)}, beta ${mean.beta.toPrecision(3)}, T ${mean.T.toPrecision(3)}. ` +
+          `Mean NLL per move with the lapse, every move counted: ${mean.train_nll.toFixed(4)} on the ` +
+          `${training.train_games} training games, ${mean.test_nll.toFixed(4)} on the ${training.test_games} ` +
+          `held-out games the metrics above use.`;
+        drawPosterior(training.posterior);
+        document.getElementById('ml-title').hidden = false;
+        document.getElementById('ml-summary').hidden = false;
+        document.getElementById('ml-summary').textContent = mlSummary +
+          ' These NLLs leave out moves that miss a forced win or block, so they are not comparable to the posterior fit\'s.';
+      } else {
+        document.getElementById('training-summary').textContent = mlSummary;
+      }
+      if (!ml || !ml.best || !training.per_gamma || !training.per_gamma.length) return;
+      const best = ml.best;
       document.getElementById('training-charts').hidden = false;
 
       const fits = training.per_gamma;

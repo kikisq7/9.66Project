@@ -8,6 +8,7 @@ Two models give a probability for every legal next move on a 15×15 Gomoku board
 | `model_with_priors.py` | Priors model |
 | `gomoku_eval.py` | SGF parsing, data download, evaluation metrics |
 | `gomoku_game_visualizer.py` / `.html` | Local web viewer for either model |
+| `gomoku_posterior.html` | Viewer page for `train_posterior.py`'s results |
 | `data/gomoku/human/` | Monthly game archives (`.sgf.gz`) |
 
 ## Running
@@ -32,7 +33,7 @@ python gomoku_game_visualizer.py --model_type priors --T_schedule 0.5 0.2 20
 | Flag | Default | Meaning |
 |---|---|---|
 | `--model_type` | `base` | `base` or `priors` |
-| `--best` | off | Priors model with the best alpha, beta, gamma and T from `train_results.json`; any of those flags given as well overrides its value |
+| `--best` | off | Priors model with `train_model.py`'s best alpha, beta, gamma and T from `train_results.json`, even after `train_posterior.py` has run; any of those flags given as well overrides its value |
 | `--alpha`, `--beta`, `--T`, `--gamma` | 0.5, 1.0, 0.25, 2 | Priors model parameters (below) |
 | `--T_schedule [T_start T_end moves]` | off | Turns on the temperature schedule, replacing `--T` |
 | `--eval_games` | 500 | Games sampled for the metrics; 0 = all |
@@ -41,7 +42,7 @@ python gomoku_game_visualizer.py --model_type priors --T_schedule 0.5 0.2 20
 
 The page lists the model and its parameter values, the metrics, a scatter plot of each player's rating against the model's mean NLL on that player's moves (one dot per side per rated game; players listed at exactly 1200, a placeholder most unrated players carry, are left out), with the least-squares line `NLL = intercept + slope × rating` and its R², a "Training results" section (when `train_results.json` exists, from `python train_model.py`) with NLL against gamma, NLL heatmaps over gamma × alpha and alpha × beta, and NLL against T, and 10 fixed games to step through. Each empty square is coloured by model probability, with the scale running from 0 to the position's highest probability. A white dot marks the model's top pick and a cyan ring marks the move the human played.
 
-**Posterior fit:** `train_posterior.py` computes the posterior over (alpha, beta, gamma, T) on a grid, refines the grid around each parameter's 95% credible interval, and writes the posterior-mean values to `train_results.json` as the parameters `--best` uses. The previous file is copied to `train_results.backup.json`, and its `train_model.py` charts are carried over, so the page shows both. It also writes `posterior_grid.npz` (final-round log-likelihood array, grid values, log p(D)). Training games are drawn from outside the visualizer's 500-game evaluation subset.
+**Posterior fit:** `train_posterior.py` computes the posterior over (alpha, beta, gamma, T) on a grid, refines the grid around each parameter's 95% credible interval, and writes the posterior-mean values to `train_results.json` (`--best` still uses `train_model.py`'s fit; the posterior page shows the command for viewing the posterior mean). The previous file is copied to `train_results.backup.json`, and its `train_model.py` results are carried over, so the main page's "Training results" section still shows them. The posterior results (parameter table, log p(D) for each round, and 2D marginal heatmaps) are on a separate page, http://localhost:8000/gomoku_posterior.html, reached with the button in that section. It also writes `posterior_grid.npz` (final-round log-likelihood array, grid values, log p(D)). Training games are drawn from outside the visualizer's 500-game evaluation subset.
 
 ```bash
 python train_posterior.py --estimate    # times 20 games, prints an estimate for the full job, writes nothing

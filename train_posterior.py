@@ -15,7 +15,8 @@ interval and the posterior is recomputed.
 
 Training games exclude the visualizer's evaluation subset, so its metrics
 stay held out. The posterior-mean parameters are written to
-train_results.json, which the visualizer's --best flag reads.
+train_results.json as "best"; train_model.py's fit is kept under "ml_fit",
+and that is what the visualizer's --best flag uses.
 
 Run:  python train_posterior.py --estimate    # time 20 games, write nothing
       python train_posterior.py
@@ -300,7 +301,10 @@ def main():
     )
     print(f"Saved {results_path} and {out_dir / 'posterior_grid.npz'}  "
           f"(total {time.perf_counter() - start:.0f}s)")
-    print("View it:  python gomoku_game_visualizer.py --best")
+    print("View it:  python gomoku_game_visualizer.py --model_type priors "
+          f"--alpha {best['alpha']:.3g} --beta {best['beta']:.3g} "
+          f"--gamma {best['gamma']:.3g} --T {best['T']:.3g}")
+    print("Results page: http://localhost:8000/gomoku_posterior.html")
 
 
 if __name__ == "__main__":

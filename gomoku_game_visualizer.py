@@ -21,6 +21,7 @@ SIZE = 15
 EMPTY, BLACK, WHITE = 0, 1, -1
 ROOT = Path(__file__).resolve().parent
 HTML = ROOT / "gomoku_game_visualizer.html"
+POSTERIOR_HTML = ROOT / "gomoku_posterior.html"
 DATA = ROOT / "data" / "gomoku" / "human"
 TRAINING_RESULTS = ROOT / "train_results.json"
 
@@ -272,8 +273,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self.send_error(500, str(error))
             return
 
-        if self.path in ("/", "/gomoku_game_visualizer.html"):
-            payload = HTML.read_bytes()
+        if self.path in ("/", "/gomoku_game_visualizer.html", "/gomoku_posterior.html"):
+            page = POSTERIOR_HTML if self.path == "/gomoku_posterior.html" else HTML
+            payload = page.read_bytes()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
@@ -309,7 +311,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--best", action="store_true",
-        help="use the best alpha, beta, gamma and T from train_results.json "
+        help="use train_model.py's best alpha, beta, gamma and T from train_results.json "
              "(run train_model.py first); any of those flags given too overrides it",
     )
     parser.add_argument("--alpha", type=float, default=None, help="priors: aggression (default 0.5)")
@@ -344,10 +346,16 @@ if __name__ == "__main__":
             parser.error("--best sets the priors model's parameters; drop --model_type base")
         if not TRAINING_RESULTS.exists():
             parser.error(f"{TRAINING_RESULTS.name} not found: run python train_model.py first")
-        best = json.loads(TRAINING_RESULTS.read_text())["best"]
+        results = json.loads(TRAINING_RESULTS.read_text())
+        # After train_posterior.py, "best" holds the posterior mean and
+        # train_model.py's fit is kept under "ml_fit"; --best uses the latter.
+        best = (results.get("ml_fit", {}) if "posterior" in results else results).get("best")
+        if best is None:
+            parser.error(f"{TRAINING_RESULTS.name} has no train_model.py fit: "
+                         "run python train_model.py first")
         priors.update({name: float(best[name]) for name in PRIOR_DEFAULTS})
         args.model_type = "priors"
-        print(f"Using best parameters from {TRAINING_RESULTS.name} "
+        print(f"Using train_model.py's best parameters from {TRAINING_RESULTS.name} "
               f"(train NLL {best['train_nll']:.4f}, test NLL {best['test_nll']:.4f})")
     for name in PRIOR_DEFAULTS:
         if getattr(args, name) is not None:

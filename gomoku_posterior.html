@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Posterior fit</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 24px auto; color: #222; }
+    h2 { margin: 22px 0 4px; }
+    h3 { margin: 18px 0 0; font-size: 16px; }
+    .note { margin: 2px 0 6px; font-size: 13px; color: #555; }
+    .link-button {
+      display: inline-block; padding: 7px 10px; margin: 0 0 12px; font-size: 14px;
+      border: 1px solid #888; border-radius: 4px; background: #f4f4f4; color: #222; text-decoration: none;
+    }
+    .link-button:hover { background: #e8e8e8; }
+    table.summary { border-collapse: collapse; font-size: 14px; margin: 6px 0; }
+    table.summary th, table.summary td { text-align: left; padding: 4px 14px 4px 0; border-bottom: 1px solid #e3e3e3; }
+    table.summary td { font-variant-numeric: tabular-nums; }
+    .chart text { font-size: 11px; fill: #555; }
+    .chart .axis-title { font-size: 12px; fill: #333; }
+    .chart .best-cell { fill: none; stroke: #111; stroke-width: 2.5; }
+    .chart .cell.hover { stroke: #111; stroke-width: 1.5; }
+    .grid { display: grid; grid-template-columns: repeat(2, 352px); gap: 8px 16px; }
+    .heat-legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #555; margin: 4px 0 8px 52px; }
+    .heat-legend .bar { width: 160px; height: 12px; border: 1px solid #bbb; }
+    #tooltip {
+      position: fixed; pointer-events: none; display: none; z-index: 20;
+      background: #fff; border: 1px solid #bbb; border-radius: 4px;
+      padding: 4px 8px; font-size: 12px; box-shadow: 0 2px 6px rgba(0,0,0,.15);
+      white-space: pre;
+    }
+  </style>
+</head>
+<body>
+  <a class="link-button" href="/gomoku_game_visualizer.html">← Back to the visualizer</a>
+  <h1>Posterior fit (train_posterior.py)</h1>
+  <div class="note" id="summary">Loading...</div>
+  <div id="content" hidden>
+    <div class="note">--best uses train_model.py's fit. To view the model at the posterior mean, run:</div>
+    <pre class="note" id="command"></pre>
+    <h2>Parameters</h2>
+    <div class="note">From the final round's grid. Mean and 95% credible interval come from each parameter's own marginal; MAP is the single grid point with the highest posterior probability.</div>
+    <table class="summary" id="parameters"></table>
+
+    <h2>Rounds</h2>
+    <div class="note">log p(D) is the evidence: the likelihood averaged over the grid, with every grid point equally likely. Each refined grid is placed after seeing the data, so only round 0's value is fair for comparing this model against another one.</div>
+    <table class="summary" id="rounds"></table>
+
+    <h2>2D marginal posteriors</h2>
+    <div class="note">Each panel is the posterior of one parameter pair on the final grid, summed over the other two parameters; darker = more probable. gamma and T axes are log-spaced. Outlined cell: highest probability in the panel.</div>
+    <div class="grid" id="heatmaps"></div>
+  </div>
+  <div id="tooltip"></div>
+
+  <script>
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    // Sequential blue ramp, light -> dark; dark = high posterior probability.
+    const BLUE_RAMP = ['#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
+    const NAMES = ['alpha', 'beta', 'gamma', 'T'];
+    const fmt = v => String(+v.toPrecision(3));
+
+    function svgEl(parent, tag, attrs = {}) {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      parent.appendChild(el);
+      return el;
+    }
+
+    function rampColor(t) {
+      const rgb = hex => { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+      t = Math.min(Math.max(t, 0), 1) * (BLUE_RAMP.length - 1);
+      const i = Math.min(Math.floor(t), BLUE_RAMP.length - 2), f = t - i;
+      const a = rgb(BLUE_RAMP[i]), b = rgb(BLUE_RAMP[i + 1]);
+      return `rgb(${a.map((v, k) => Math.round(v + (b[k] - v) * f)).join(',')})`;
+    }
+
+    const tooltip = document.getElementById('tooltip');
+    function attachTooltip(el, text) {
+      el.addEventListener('mousemove', event => {
+        tooltip.textContent = text;
+        tooltip.style.display = 'block';
+        tooltip.style.left = `${event.clientX + 14}px`;
+        tooltip.style.top = `${event.clientY + 14}px`;
+        el.classList.add('hover');
+      });
+      el.addEventListener('mouseleave', () => {
+        tooltip.style.display = 'none';
+        el.classList.remove('hover');
+      });
+    }
+
+    function table(id, header, rows) {
+      const el = document.getElementById(id);
+      const tr = cells => `<tr>${cells.join('')}</tr>`;
+      el.innerHTML = tr(header.map(h => `<th>${h}</th>`)) + rows.map(r => tr(r.map(c => `<td>${c}</td>`))).join('');
+    }
+
+    // One panel: marginal[i][j] = p(x_i, y_j | D). x across, y up.
+    function heatmapPanel(container, xName, yName, xs, ys, marginal) {
+      const title = name => (name === 'gamma' || name === 'T') ? `${name} (log scale)` : name;
+      const order = ys.map((_, j) => j).reverse();
+      const values = order.map(j => xs.map((_, i) => marginal[i][j]));
+      const hi = Math.max(...values.flat()) || 1;
+      let best = [0, 0];
+      values.forEach((row, r) => row.forEach((v, c) => { if (v > values[best[0]][best[1]]) best = [r, c]; }));
+
+      const panel = document.createElement('div');
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('class', 'chart');
+      svg.setAttribute('width', 352);
+      svg.setAttribute('height', 250);
+      const W = 352, H = 250, M = { top: 8, right: 16, bottom: 42, left: 56 }, gap = 2;
+      const cw = (W - M.left - M.right) / xs.length, ch = (H - M.top - M.bottom) / ys.length;
+      values.forEach((row, r) => row.forEach((v, c) => {
+        const rect = svgEl(svg, 'rect', {
+          class: 'cell', x: M.left + c * cw + gap / 2, y: M.top + r * ch + gap / 2,
+          width: cw - gap, height: ch - gap, rx: 2, fill: rampColor(v / hi),
+        });
+        attachTooltip(rect, `${xName} ${fmt(xs[c])}, ${yName} ${fmt(ys[order[r]])}\nposterior ${v.toPrecision(3)}`);
+      }));
+      svgEl(svg, 'rect', {
+        class: 'best-cell', x: M.left + best[1] * cw + 1, y: M.top + best[0] * ch + 1,
+        width: cw - 2, height: ch - 2, rx: 2, 'pointer-events': 'none',
+      });
+      const colStep = Math.ceil(xs.length / 6);
+      xs.forEach((v, c) => {
+        if (c % colStep) return;
+        svgEl(svg, 'text', { x: M.left + (c + 0.5) * cw, y: H - M.bottom + 15, 'text-anchor': 'middle' }).textContent = fmt(v);
+      });
+      order.forEach((j, r) => {
+        svgEl(svg, 'text', { x: M.left - 6, y: M.top + (r + 0.5) * ch + 4, 'text-anchor': 'end' }).textContent = fmt(ys[j]);
+      });
+      svgEl(svg, 'text', { class: 'axis-title', x: (M.left + W - M.right) / 2, y: H - 6, 'text-anchor': 'middle' }).textContent = title(xName);
+      svgEl(svg, 'text', {
+        class: 'axis-title', 'text-anchor': 'middle',
+        transform: `translate(14, ${(M.top + H - M.bottom) / 2}) rotate(-90)`,
+      }).textContent = title(yName);
+
+      const legend = document.createElement('div');
+      legend.className = 'heat-legend';
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.style.background = `linear-gradient(90deg, ${BLUE_RAMP.join(', ')})`;
+      const left = document.createElement('span'), right = document.createElement('span');
+      left.textContent = 'p = 0';
+      right.textContent = hi.toPrecision(3);
+      legend.append(left, bar, right);
+      panel.append(svg, legend);
+      container.appendChild(panel);
+    }
+
+    async function load() {
+      const summary = document.getElementById('summary');
+      const response = await fetch('/api/training');
+      if (!response.ok) {
+        summary.textContent = response.status === 404 ? 'No results yet. Run: python train_posterior.py' : await response.text();
+        return;
+      }
+      const data = await response.json();
+      const posterior = data.posterior;
+      if (!posterior) {
+        summary.textContent = 'No posterior results yet. Run: python train_posterior.py';
+        return;
+      }
+      const best = data.best;
+      summary.textContent =
+        `Fitted on ${posterior.train_games} training games (${posterior.train_moves} moves), drawn from outside ` +
+        `the visualizer's ${data.test_games}-game evaluation subset. Every move is counted, with a lapse rate of ` +
+        `${posterior.eps}: P = (1 − ε)·P_model + ε / (empty squares). Mean NLL per move at the posterior mean: ` +
+        `${best.train_nll.toFixed(4)} on the training games, ${best.test_nll.toFixed(4)} on the ${data.test_games} ` +
+        `evaluation games. These NLLs keep moves that miss a forced win or block, so they are higher than ` +
+        `train_model.py's, which leave those out.`;
+      const m = posterior.mean;
+      document.getElementById('command').textContent =
+        `python gomoku_game_visualizer.py --model_type priors --alpha ${fmt(m.alpha)} --beta ${fmt(m.beta)} ` +
+        `--gamma ${fmt(m.gamma)} --T ${fmt(m.T)}`;
+
+      table('parameters', ['Parameter', 'Posterior mean', '95% credible interval', 'MAP'],
+        NAMES.map(n => [n, fmt(posterior.mean[n]),
+                        `${fmt(posterior.ci95[n][0])} to ${fmt(posterior.ci95[n][1])}`, fmt(posterior.map[n])]));
+      table('rounds', ['Round', ...NAMES.map(n => `${n} grid`), 'log p(D)'],
+        posterior.rounds.map((r, i) => [i, ...NAMES.map(n => `${fmt(r.grid[n][0])} to ${fmt(r.grid[n].at(-1))}`),
+                                        r.log_evidence.toFixed(2)]));
+
+      const container = document.getElementById('heatmaps');
+      for (const [pair, marginal] of Object.entries(posterior.marginals)) {
+        const [xName, yName] = pair.split('-');
+        heatmapPanel(container, xName, yName, posterior.grid[xName], posterior.grid[yName], marginal);
+      }
+      document.getElementById('content').hidden = false;
+    }
+
+    load().catch(error => { document.getElementById('summary').textContent = error.message; });
+  </script>
+</body>
+</html>
